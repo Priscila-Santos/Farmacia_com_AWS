@@ -1,0 +1,116 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Infraestrutura da Farmácia Vitalis - Plataforma Virtual
+
+Resources:
+
+  ## S3 Bucket para conteúdo estático
+  StaticContentBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: farmacia-vitalis-static
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: error.html
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+
+  ## CloudFront para distribuição global
+  StaticContentDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Origins:
+          - DomainName: !GetAtt StaticContentBucket.DomainName
+            Id: S3Origin
+            S3OriginConfig: {}
+        DefaultCacheBehavior:
+          TargetOriginId: S3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          ForwardedValues:
+            QueryString: false
+        DefaultRootObject: index.html
+
+  ## DynamoDB - Produtos
+  ProductsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: Products
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: productId
+          AttributeType: S
+        - AttributeName: category
+          AttributeType: S
+      KeySchema:
+        - AttributeName: productId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: CategoryIndex
+          KeySchema:
+            - AttributeName: category
+              KeyType: HASH
+            - AttributeName: productId
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  ## Lambda Function
+  VitalisFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: vitalis-backend
+      Runtime: nodejs18.x
+      Handler: index.handler
+      Code:
+        S3Bucket: farmacia-vitalis-code
+        S3Key: lambda/vitalis.zip
+      MemorySize: 128
+      Timeout: 10
+      Role: arn:aws:iam::123456789012:role/lambda-execution-role
+
+  ## API Gateway
+  VitalisApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: vitalis-api
+      Description: API para Farmácia Vitalis
+
+  VitalisApiResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !GetAtt VitalisApi.RootResourceId
+      PathPart: pedidos
+      RestApiId: !Ref VitalisApi
+
+  VitalisApiMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref VitalisApi
+      ResourceId: !Ref VitalisApiResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS
+        IntegrationHttpMethod: POST
+        Uri: !Sub
+          - arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations
+          - { LambdaArn: !GetAtt VitalisFunction.Arn }
+        IntegrationResponses:
+          - StatusCode: 200
+      MethodResponses:
+        - StatusCode: 200
+
+Outputs:
+  WebsiteURL:
+    Description: URL do site estático
+    Value: !Sub "http://${StaticContentBucket}.s3-website-${AWS::Region}.amazonaws.com"
+
+  ApiEndpoint:
+    Description: Endpoint da API
+    Value: !Sub "https://${VitalisApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
